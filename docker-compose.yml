@@ -6,8 +6,9 @@ services:
     ports:
       - "8000:8000"
     environment:
-      # 逗号分隔的公共题编号；多题场景例如 "q1,q2"
-      COMMON_QUESTIONS: "q1"
+      # 逗号分隔的公共题编号；多题场景例如 "q1,q2"。
+      # 题号顺序只影响新记录校验，不影响分组：换序重启沿用原数据卷也能正确出数。
+      COMMON_QUESTIONS: "${COMMON_QUESTIONS:-q1}"
       DATABASE_URL: "/data/scores.db"
     volumes:
       - score_data:/data

@@ -19,7 +19,11 @@ def normalize_paper(value: str) -> str:
 
 
 def make_group_key(common_scores: dict[str, int]) -> str:
-    """公共题得分组键：按配置顺序排列的 (题号, 得分) JSON 元组。"""
+    """公共题得分组键：按题号排序的 (题号, 得分) JSON 元组。
+
+    题号与对应得分相同即同组，与 COMMON_QUESTIONS 的配置顺序无关；
+    配置顺序只用于校验题组完整性，不参与分组，调换顺序重启不影响已有数据。
+    """
     questions = common_questions()
     missing = [q for q in questions if q not in common_scores]
     extra = [q for q in common_scores if q not in questions]
@@ -27,7 +31,24 @@ def make_group_key(common_scores: dict[str, int]) -> str:
         raise ValueError(f"缺少公共题得分: {', '.join(missing)}")
     if extra:
         raise ValueError(f"存在未配置的公共题: {', '.join(extra)}")
-    return json.dumps([(q, common_scores[q]) for q in questions], ensure_ascii=False)
+    return json.dumps(
+        [(q, common_scores[q]) for q in sorted(questions)], ensure_ascii=False
+    )
+
+
+def canonicalize_group_key(group_key: str) -> str:
+    """把任意题号顺序的历史组键规范化为按题号排序的唯一形式。
+
+    幂等：已是规范形式的键原样返回。供启动迁移合并旧库中混序的组键。
+    """
+    pairs = json.loads(group_key)
+    if not isinstance(pairs, list):
+        raise ValueError(f"无法解析的组键: {group_key!r}")
+    normalized = []
+    for pair in pairs:
+        question, score = pair
+        normalized.append((str(question), int(score)))
+    return json.dumps(sorted(normalized), ensure_ascii=False)
 
 
 def group_key_to_scores(group_key: str) -> dict[str, int]:

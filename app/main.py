@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 from .config import common_questions
-from .db import get_read_conn, init_db, write_tx
+from .db import get_read_conn, init_db, read_tx, write_tx
 from .models import RecordIn, TrialIn, group_key_to_scores
 from .repository import upsert_record
 from .scoring import MissingSampleError, equate
@@ -64,9 +64,10 @@ def trial(payload: TrialIn) -> JSONResponse:
     """试算：甲卷分数线 -> 乙卷对应最低整数分。
 
     参考人数大于零的组若在甲卷或乙卷缺样，返回 409 并列出卷型与公共题得分，
-    本次不出数。
+    本次不出数。缺样核对与换算在同一个只读快照事务内完成，
+    全程使用同一份已提交的汇总合计结果。
     """
-    with get_read_conn() as conn:
+    with read_tx() as conn:
         try:
             result = equate(conn, payload.paper_a_cutoff, payload.reference_groups)
         except MissingSampleError as exc:
@@ -84,7 +85,7 @@ def trial(payload: TrialIn) -> JSONResponse:
 @app.get("/summary")
 def get_summary() -> dict[str, object]:
     """只读：当前已生效的汇总分布（卷型 × 公共题组 × 总分 -> 人数）。"""
-    with get_read_conn() as conn:
+    with read_tx() as conn:
         rows = conn.execute(
             "SELECT paper, group_key, total_score, headcount "
             "FROM score_summary ORDER BY paper, group_key, total_score"

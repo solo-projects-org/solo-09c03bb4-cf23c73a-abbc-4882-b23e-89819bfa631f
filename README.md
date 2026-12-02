@@ -30,11 +30,20 @@ F_paper(x) = Σ_g (w_g / W) × (组 g 中总分 ≤ x 的人数 / 组 g 样本�
 
 - `examinees` 存考生原记录（匿名考生号为主键），`score_summary` 存
   「卷型 × 公共题组 × 总分 → 人数」的汇总。
+- **组键与题号顺序无关**：组 = 公共题「题号 + 对应得分」的组合，组键按题号
+  排序后序列化。`COMMON_QUESTIONS` 的顺序只用于校验新记录的题组完整性，
+  只调换题号顺序重启、沿用原数据卷，分组与试算结果不变。
+- **启动迁移**：`init_db` 在建表后顺带把旧库中混有多种题号顺序写法的组键
+  规范化为统一形式——考生记录改写规范键，汇总按「同卷、同组、同总分」
+  合并人数。迁移与建表在同一个 `BEGIN IMMEDIATE` 事务内提交，幂等：
+  中断即整体回滚，原数据卷原样保留，重启即可重试。
 - 录入/更正为单条 upsert，在一个 `BEGIN IMMEDIATE` 事务内完成：
   旧汇总格 −1 → 写考生记录 → 新汇总格 +1，一起提交；任一步失败整体回滚，
-  保留原数据。更正只动该考生自己的原记录和受影响的汇总格。
-- 换算走独立只读连接，只读取汇总表；WAL + 写锁保证更正期间读请求照常按
-  已提交数据服务，不会读到半更新状态。
+  保留原数据。更正只动该考生自己的原记录和受影响的汇总格，跨卷或跨组
+  更正也只移动该考生的一份计数。
+- 换算走独立只读连接，只读取汇总表中参考组的格子；缺样核对与换算在同一个
+  只读快照事务内完成，全程使用同一份已提交的合计结果。WAL + 写锁保证
+  更正期间读请求照常按已提交数据服务，不会读到半更新状态。
 
 ## 启动（Docker Compose）
 
@@ -47,7 +56,9 @@ open http://127.0.0.1:8000/docs
 ```
 
 数据落在命名卷 `score_data` 内的 `/data/scores.db`。
-多公共题场景修改 `docker-compose.yml` 中的 `COMMON_QUESTIONS`，例如 `"q1,q2"`。
+多公共题场景修改 `docker-compose.yml` 中的 `COMMON_QUESTIONS`，例如 `"q1,q2"`；
+也可直接在命令行覆盖：`COMMON_QUESTIONS="q1,q2" docker compose up -d`。
+题号顺序可安全调整：换序重启沿用原数据卷即可正确出数（见下）。
 
 ## API
 
@@ -112,6 +123,13 @@ curl -X POST http://127.0.0.1:8000/trials/equate \
 bash scripts/demo.sh
 ```
 
+换序重启与跨组更正试跑（`q1,q2` 录入 → 换 `q2,q1` 重启沿用原数据卷 →
+试算结果不变 → 换序后补录同组成绩 → 跨卷跨组更正只移动一份计数）：
+
+```bash
+bash scripts/reorder_correction_demo.sh
+```
+
 演示数据集的手算结果（公共题 q1，两组参考人数 1000/2000，权重 1/3、2/3）：
 
 | 量 | 计算 | 值 |
@@ -131,7 +149,8 @@ PYTHONPATH=.pylibs:. \
   DATABASE_URL=./run-data/scores.db COMMON_QUESTIONS=q1 \
   python3 -m uvicorn app.main:app --port 8000
 
-# 测试（11 个用例：换算口径、更正、缺样、事务回滚、并发读写、多公共题）
+# 测试（15 个用例：换算口径、更正、缺样、事务回滚、并发读写、多公共题、
+# 换序重启、混序旧库迁移、迁移中断重试、跨卷跨组更正）
 PYTHONPATH=.pylibs:. python3 -m pytest tests/
 ```
 
@@ -141,6 +160,7 @@ PYTHONPATH=.pylibs:. python3 -m pytest tests/
 app/            FastAPI 应用（config/db/models/repository/scoring/main）
 tests/          pytest 端到端测试
 scripts/demo.sh 可试跑的 API 请求集合
+scripts/reorder_correction_demo.sh 换序重启 + 跨组更正试跑
 examples/       请求体样例
 Dockerfile, docker-compose.yml, requirements.txt
 ```
